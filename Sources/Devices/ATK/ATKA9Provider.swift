@@ -10,7 +10,7 @@ final class ATKA9Provider: BatteryProvider {
         receiverVendorID: 0x373B,
         accessoryProductID: 0x120F
     )
-    let queryInterval: TimeInterval = 10
+    let queryInterval: TimeInterval = 5
     let timeout: TimeInterval = 3
 
     private let match = HIDMatch(

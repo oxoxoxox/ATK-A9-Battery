@@ -15,7 +15,7 @@ final class BatteryService {
     }
 
     var queryInterval: TimeInterval {
-        providers.map(\.queryInterval).min() ?? 10
+        providers.map(\.queryInterval).min() ?? 5
     }
 
     var fallbackDeviceName: String {

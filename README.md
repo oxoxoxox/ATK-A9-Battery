@@ -2,7 +2,7 @@
 
 让 macOS 电池小组件和 [AirBattery](https://github.com/lihaoyun6/AirBattery) 显示 ATK A9 Ultra Max三模 的 2.4G 模式电量。
 
-程序直接读取接收器的私有 HID 电量报告，每 10 秒更新一次电量和充电状态。菜单栏图标是一个电量环：外圈从左下角到右下角按当前电量着色（充电时绿色，40% 及以下为土黄，20% 及以下为橙红，其余为随系统明暗自动切换的黑/暖白），中心是鼠标，底部开口处是百分比数字，充电时环顶显示绿色闪电。点击图标弹出悬浮面板，查看电量环、连接状态、输入监控授权、开机启动和 AirBattery 同步状态，并可立即刷新、打开日志文件夹、查看关于页面或退出；右键图标则打开系统风格的快捷菜单。它不会修改 AirBattery，也不会写入 AirBattery 的容器目录。
+程序直接读取 ATK A9 Ultra Max三模 的 2.4G 接收器（Compx `Wireless mouse 8k NANO dongle-L`）的私有 HID 电量报告，每 5 秒更新一次电量和充电状态；鼠标空闲约 8–10 秒会休眠，读取失败时保留上一次有效读数。菜单栏图标是一个电量环：外圈从左下角到右下角按当前电量着色（充电时绿色，40% 及以下为土黄，20% 及以下为橙红，其余为随系统明暗自动切换的黑/暖白），中心是鼠标，底部开口处是百分比数字，充电时环顶显示绿色闪电。点击图标弹出悬浮面板，查看电量环、连接状态、输入监控授权、开机启动和 AirBattery 同步状态，并可立即刷新、打开日志文件夹、查看关于页面或退出；右键图标则打开系统风格的快捷菜单。它不会修改 AirBattery，也不会写入 AirBattery 的容器目录。
 
 ![macOS 电池小组件显示 ATK A9 Ultra Max三模 电量](assets/macos-battery-widgets.png)
 
@@ -40,7 +40,9 @@ AirBattery 不是必需的；macOS 电池小组件可由本程序独立更新。
 - 仅适配 ATK A9 Ultra Max三模 的 2.4G 接收器 `VID 0x373B / PID 0x11FE`，不适用于蓝牙模式或其他型号。
 - 鼠标必须已与接收器配对；网页驱动运行时可能占用 HID 接口，测试前请关闭相关页面。
 - 应用需要“输入监控”权限读取 HID 报告；Nearcast 还需要“本地网络”权限。
-- 应用启动时立即查询一次，5 秒后若仍无读数再查一次，之后每 10 秒查询。读取失败时保留上一次有效电量，不会发布假 `0%`。
+- 应用启动时立即查询一次，5 秒后若仍无读数再查一次，之后每 5 秒查询。读取失败时保留上一次有效电量，不会发布假 `0%`。
+- 鼠标空闲约 8–10 秒会进入休眠；应用每 5 秒查询一次，休眠时保留上一次有效读数，移动鼠标后恢复。
+- 充电标志 `0` = 未充电，非 `0` = 充电中；本鼠标在 100% 时可能是 `0` 或 `1`，不使用 `2` 表示充满。
 - 应用退出后，macOS 电源项会消失；AirBattery 会收到离线状态，但其界面或小组件可能要等下一次时间线刷新才消失。
 - 系统电池小组件的刷新由 macOS 调度，显示可能比真实电量晚一个刷新周期。
 - 系统电源项使用 macOS 的非公开 IOKit 接口，未来系统版本可能改变行为。
@@ -74,8 +76,8 @@ CODE_SIGN_IDENTITY="Apple Development: 你的证书名称" ./dmg.sh
 2. 提交后打标签并推送：
 
    ```bash
-   git tag -a v2.1.1 -m "MouseBatteryBridge 2.1.1 (build 8)"
-   git push origin v2.1.1
+   git tag -a v2.1.2 -m "MouseBatteryBridge 2.1.2 (build 9)"
+   git push origin v2.1.2
    ```
 
 推送 `v` 开头的标签会触发 `.github/workflows/release.yml`：在 `xcode-27` 镜像（macOS 27，arm64）上运行 `./test.sh` 和 `./dmg.sh`，校验产物为纯 arm64，再把 `MouseBatteryBridge-<版本号>.dmg` 与 `MouseBatteryBridge.app.zip` 上传到对应的 GitHub Release。Release 说明取自 `CHANGELOG.md` 的同版本小节；标签与 `Info.plist` 版本不一致时工作流会直接失败。
@@ -100,11 +102,13 @@ Tests/        # 无硬件的 CompxCodec 断言
 加一只同类鼠标只需新增 Provider，不必改菜单栏、电源项和 Nearcast：
 
 1. 新建 `Sources/Devices/<Vendor>/<Name>Provider.swift`，实现 `BatteryProvider`。
-2. 若协议是 Compx 同类（Output `0x08` + 16 字节 command），复用 `CompxCodec`，只换 `HIDMatch` 和 `DeviceIdentity`。
+2. 若协议是 Compx 同类（Output `0x08` + 16 字节 command、`0x55 - sum` 校验和、`FF02:0002` 命令集合），复用 `CompxCodec`，只换 `HIDMatch` 和 `DeviceIdentity`；解析前要校验 checksum、commandStatus、dataValidLen 和电量 0..100。
 3. 若只是字节布局不同但仍是 Output + Input Report，新建 `*Codec.swift`，继续用 `HIDSession`。
 4. 若改为 Feature Report / 广播 / BLE，不要改 `HIDSession`，在 Provider 内自己取电。
 5. 在 `DeviceCatalog.makeProviders()` 追加实例。数组顺序 = 匹配优先级；同一时间只服务第一只匹配成功的鼠标。
 6. `./test.sh`（有 codec 测试时）和 `./build.sh`。
+
+> ATK 还有两种不同协议：V75X 键盘（`320F:5088/5055`、`FF1C:0092`、命令 `0x1A`）和 BITMOUSE 接收器（如 `373B:1216`、`FF05:0001`、`0x72` 标记、命令 7/15）。它们不能复用 `CompxCodec`；协议细节见 `doc/技术文档.md` 第 5 节。
 
 最小骨架：
 
@@ -118,7 +122,7 @@ final class OtherMouseProvider: BatteryProvider {
         receiverVendorID: 0x0000,
         accessoryProductID: 0x0000
     )
-    let queryInterval: TimeInterval = 10
+    let queryInterval: TimeInterval = 5
     let timeout: TimeInterval = 3
 
     func readBattery() throws -> BatteryReading {
@@ -245,7 +249,7 @@ payload[19] & 0x7F       = 电量百分比
 (payload[19] & 0x80) != 0 = 正在充电
 ```
 
-也就是同一个字节的低 7 位保存电量，最高位保存充电状态。ATK A9 的对应布局见 `CompxCodec.parseBattery`：`payload[5]` 电量、`payload[6]` 充电标志。
+也就是同一个字节的低 7 位保存电量，最高位保存充电状态。ATK A9 的对应布局见 `CompxCodec.parseBattery`：去 Report ID 的 16 字节 payload 中 `payload[5]` 是电量、`payload[6]` 是充电标志；17 字节 IOKit 帧整体偏移 +1。
 
 ### 确认 macOS 的 HID 接口
 
@@ -275,13 +279,36 @@ printf '%d\n' 0x11FE
 
 如果新设备使用 Feature Report、加密会话、动态校验或主动广播而不是“Output + Interrupt-IN”，需要在 Provider 内自己实现取电；这些行为无法只靠更换字节偏移完成。
 
+### 本地调试脚本
+
+- `doc/read_battery.py`：hidapi 读取电量，支持 `--raw`、`--repeat N`、`--watch`（观察充满状态）和 `--sleep-test`（测量休眠窗口）。
+- `doc/iokit_battery.py`：IOKit ctypes 诊断脚本，验证 `0xFF05:0x00` 接口上的 Report ID 8 收发。
+- `doc/cdp_battery.py`：Chrome CDP + WebHID 备用方案；原生 IOKit 可用时不需要。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -i https://mirrors.aliyun.com/pypi/simple hidapi
+.venv/bin/python doc/read_battery.py --repeat 3 --interval 5 --raw
+.venv/bin/python doc/read_battery.py --watch --interval 15 --max-minutes 30
+.venv/bin/python doc/read_battery.py --sleep-test --interval 1 --max-minutes 2
+```
+
 ## 工作原理
 
-ATK A9：程序在接收器的 `Usage Page 0xFF05 / Usage 0x00` 接口发送 Output Report `0x08`（16 字节命令，首字节为命令 ID，末字节校验和 = `85 - sum & 255`），从 Input Report `0x08` 的 `payload[5]`/`payload[6]` 解析电量和充电状态。随后将结果发布为 macOS Accessory Power Source，并可选通过 AirBattery Nearcast 在本机同步。
+ATK A9 Ultra Max三模 的 2.4G 接收器（`373B:11FE`，产品名 `Wireless mouse 8k NANO dongle-L`）在厂商接口上使用 Compx 私有协议。macOS 枚举到的接口是 `PrimaryUsagePage 0xFF05 / Usage 0x00`，实际承载电量命令的集合是 `FF02:0002`：
+
+- **发送**：Output Report ID `0x08`，16 字节 payload；首字节命令 `0x04`（GetBatteryLevel），末字节校验和 `0x55 - (ReportID + sum(payload[0..14])) & 0xFF`。
+- **接收**：Input Report ID `0x08`；去掉 Report ID 后的 16 字节 payload 中，`[1]` = commandStatus（0 成功）、`[4]` = dataValidLen（≥2）、`[5]` = 电量、`[6]` = 充电标志、`[7..8]` = 毫伏（大端）、`[15]` = 校验和。IOKit 回调的 17 字节缓冲区整体偏移 +1。
+- **校验**：checksum、commandStatus、dataValidLen 和电量 0..100 全部通过才发布；无效帧不会显示成 255% / 0%。
+- **充电**：`0` = 未充电，非 `0` = 充电中；100% 时可能是 `0` 或 `1`，本鼠标不使用 `2` 表示充满。
+- **休眠**：鼠标空闲约 8–10 秒进入休眠，休眠后 1 秒窗口内 0 个报告；应用每 5 秒查询，失败时保留上一次读数，移动鼠标后恢复。
+
+随后将结果发布为 macOS Accessory Power Source，并可选通过 AirBattery Nearcast 在本机同步。
 
 ## Contributors
 
 - LANMIN-X
+- HaloBattery：Compx report-8 协议交叉验证
 - OpenAI Codex：协助协议分析、macOS 桥接实现与文档整理
 
 ## 许可证

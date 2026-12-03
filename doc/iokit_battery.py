@@ -2,6 +2,13 @@
 """
 通过 IOKit IOHIDManager 直接读取 Compx 8K 鼠标电量。
 
+⚠️ 2026-12-03 复核：本脚本原先的“IOKit 无法获取真实电量”结论不成立。
+   原生 Swift/IOKit 在同一接口、同一条 17 字节命令下已实测收到
+   `08 04 00 00 00 02 46 00 10 15 ... DC`（70%，4117 mV）。
+   本脚本的 ctypes 调用/帧处理仍需修正；调试请优先使用
+   `doc/read_battery.py`（hidapi）或应用本身的 IOKit 路径。
+
+
 参考 JZM5BatteryTray.swift 的实现方式：
 1. 用 IOHIDManager 匹配 VID/PID
 2. 找到 Usage Page 0xFF05 的接口
@@ -95,7 +102,7 @@ IOKIT.IOHIDDeviceClose.restype = ctypes.c_int
 IOKIT.IOHIDDeviceClose.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
 
 IOKIT.IOHIDDeviceSetReport.restype = ctypes.c_int
-IOKIT.IOHIDDeviceSetReport.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_char_p, ctypes.c_long]
+IOKIT.IOHIDDeviceSetReport.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long, ctypes.POINTER(ctypes.c_uint8), ctypes.c_long]
 
 IOKIT.IOHIDDeviceGetProperty.restype = ctypes.c_void_p
 IOKIT.IOHIDDeviceGetProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -136,14 +143,14 @@ callback_lock = threading.Lock()
 
 INPUT_CALLBACK = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
-    ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_long
+    ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint8), ctypes.c_long
 )
 
 def input_callback(context, result, sender, report_type, report_id, report, length):
     try:
         if report and length > 0:
             # 用 ctypes.string_at 读取完整数据（c_char_p 遇 \x00 会截断）
-            data = ctypes.string_at(report, length)
+            data = bytes(report[:length])
             with callback_lock:
                 received_reports.append({"report_id": report_id, "data": data, "length": length})
             hex_str = " ".join(f"{b:02x}" for b in data)
@@ -188,6 +195,12 @@ def make_cmd(command_id, data=b''):
         cmd[1 + i] = b
     cmd[15] = calc_checksum(OUTPUT_REPORT_ID, cmd)
     return cmd
+
+def set_output_report(device, data):
+    """发送 17 字节输出报告（含 Report ID）。用 c_uint8 数组，避免 c_char_p 的 ABI 问题。"""
+    arr = (ctypes.c_uint8 * len(data))(*data)
+    return IOKIT.IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, OUTPUT_REPORT_ID, arr, len(data))
+
 
 def pump_runloop(seconds):
     """运行 RunLoop 处理 IOKit 事件, 替代 time.sleep。
@@ -258,9 +271,9 @@ def send_and_receive(device, cmd_16, timeout=2.0, retries=3):
       - raw_16: 16 字节响应(不含 rid), 对应 WebHID 的 raw
       - info: classify_response 的结果
 
-    注意: macOS IOKit 对 0xFF05 接口只能收到 dongle 本地响应,
-    checksum 不通过, 此函数会返回 None。这是系统限制, 非脚本 bug。
-    如需真实数据, 请用 cdp_battery.py (Chrome WebHID 方案)。
+    注意: 如果收到的是无效帧（checksum 不通过），本函数会返回 None。
+    这通常是鼠标未上线/休眠或命令不合法，不代表 IOKit 无法读取电量。
+    原生 Swift/IOKit 已实测成功；调试请优先用 doc/read_battery.py。
     """
     cmd_id = cmd_16[0]
     last_dongle_raw = None
@@ -269,7 +282,7 @@ def send_and_receive(device, cmd_16, timeout=2.0, retries=3):
         with callback_lock:
             received_reports.clear()
         buf = bytes([OUTPUT_REPORT_ID]) + bytes(cmd_16)
-        IOKIT.IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, OUTPUT_REPORT_ID, buf, len(buf))
+        set_output_report(device, buf)
         # 运行 RunLoop 等待回调
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -521,22 +534,15 @@ def main():
     IOKIT.IOHIDDeviceScheduleWithRunLoop(target_device, run_loop, kCFRunLoopDefaultMode)
 
     # 先发送初始化命令唤醒鼠标（复刻网页驱动的命令序列）
-    # print("发送初始化命令序列（复刻网页驱动）...")
-    print("发送初始化命令序列...")
-    init_cmds = [
-        make_cmd(0x10),  # GetMouseCIDMID
-        make_cmd(0x12),  # GetMouseVersion
-        make_cmd(0x1D),  # 未知命令
-        make_cmd(0x03),  # GetWirelessMouseOnline
-        make_cmd(0x04),  # GetBatteryLevel (第一次查询可能唤醒)
-        # DownLoadData 命令 - 网页驱动发送的握手命令
-        bytearray([0x01, 0x00, 0x00, 0x00, 0x08, 0x4d, 0x24, 0xc0,
-                   0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb1]),
-    ]
+    # 电量查询不需要初始化序列；0x10/0x12/0x1D/0x03 只用于设备信息。
+    print("跳过初始化命令（电量查询单发 0x04 即可）...")
+    # 默认不发初始化序列：0x10/0x12/0x1D/0x03 会把接收器留在“设备信息”状态，
+    # 随后的 0x04 可能返回全 0 的无效帧。电量查询单发 0x04 即可。
+    init_cmds = []
     for icmd in init_cmds:
         buf = bytes([OUTPUT_REPORT_ID]) + bytes(icmd)
         print(f"  发送: {hexs(icmd)}")
-        IOKIT.IOHIDDeviceSetReport(target_device, kIOHIDReportTypeOutput, OUTPUT_REPORT_ID, buf, len(buf))
+        set_output_report(target_device, buf)
         # 用 RunLoop 替代 time.sleep, 让 IOKit 回调及时触发, 避免排队错位
         pump_runloop(0.3)
     # 等待初始化响应
@@ -593,7 +599,7 @@ def main():
         with callback_lock:
             received_reports.clear()
         cmd_with_rid = bytes([OUTPUT_REPORT_ID]) + bytes(battery_cmd)
-        IOKIT.IOHIDDeviceSetReport(target_device, kIOHIDReportTypeOutput, OUTPUT_REPORT_ID, cmd_with_rid, len(cmd_with_rid))
+        set_output_report(target_device, cmd_with_rid)
         # 用 RunLoop 替代 time.sleep, 让回调及时触发
         pump_runloop(1)
         deadline = time.time() + 2
@@ -613,8 +619,8 @@ def main():
             if info["is_dongle_local"]:
                 print(f"    -> dongle 本地响应 (非鼠标转发数据, checksum 不符合标准协议公式)")
                 print(f"       鼠标状态={info['mouse_state']}, ASCII回显='{info['ascii_echo']}'")
-                print(f"       说明: macOS IOKit 对 0xFF05 接口的 Input Report 路由与 WebHID 不同,")
-                print(f"             只能收到接收器本地响应, 无法收到鼠标通过 2.4G 转发的真实电量")
+                print(f"       说明: 接收器返回了无效帧（鼠标未上线/休眠或命令不合法）")
+                print(f"             这不代表 IOKit 无法读取电量；原生 Swift/IOKit 已实测成功")
             if len(data) <= 5 or data[1] != CMD_GET_BATTERY:
                 continue
             data_valid_len = data[5]
@@ -624,7 +630,7 @@ def main():
                 print(f"    -> 鼠标休眠 (dataValidLen=0xFF)，请移动/点击鼠标唤醒")
             elif data_valid_len >= 1 and battery_level <= 100 and info["is_standard"]:
                 print(f"    -> 有效数据! dataValidLen={data_valid_len} batteryLevel={battery_level}% batteryCharge={battery_charge}")
-                voltage = data[8] | (data[9] << 8) if len(data) > 9 else 0
+                voltage = (data[8] << 8) | data[9] if len(data) > 9 else 0
                 print(f"\n{'='*50}")
                 print(f"  电量: {battery_level}%")
                 print(f"  充电状态: {'充电中' if battery_charge else '未充电'}")
@@ -639,9 +645,9 @@ def main():
         if found_valid:
             break
     if not found_valid:
-        print("\n结论：IOKit 方式无法获取真实电量（macOS 系统限制）")
-        print("      IOKit 只能收到 dongle 本地响应, 收不到鼠标通过 2.4G 无线转发的数据")
-        print("      如需真实电量, 请使用 cdp_battery.py (Chrome WebHID 方案)")
+        print("\n本脚本未收到有效电量帧。")
+        print("注意：这不能证明 IOKit 无法读取电量；原生 Swift/IOKit 已实测成功。")
+        print("请优先使用 doc/read_battery.py（hidapi）或应用本身的 IOKit 路径。")
 
     IOKIT.IOHIDDeviceUnscheduleFromRunLoop(target_device, run_loop, kCFRunLoopDefaultMode)
     IOKIT.IOHIDDeviceClose(target_device, kIOHIDOptionsTypeNone)

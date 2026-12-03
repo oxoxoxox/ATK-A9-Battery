@@ -4,6 +4,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2.1.2] - 2026-12-03
+
+### 修复
+
+- 电量解析增加 checksum、commandStatus、dataValidLen 和 0–100 范围校验，避免接收器无效帧被发布成 255% 或 0%。
+- 修复 checksum 计算在 `85 - low` 为负数时的 Swift trap。
+
+### 变更
+
+- 电量轮询间隔从 10 秒改为 5 秒，减少落在鼠标 8–10 秒休眠窗口内、读到 stale 的概率。
+
+### 文档
+
+- 修正 2.4G 协议文档的 IOKit 结论、字节序、HID Collection 和 ATK 型号适用性说明；补充 8–10 秒休眠、100% 充电状态和 `charge=2` 实测。
+- `doc/read_battery.py` / `doc/iokit_battery.py` 修复并增加 `--watch` / `--sleep-test`。
+
 ## [2.1.1] - 2026-11-18
 
 ### 修复

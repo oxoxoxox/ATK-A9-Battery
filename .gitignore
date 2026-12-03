@@ -1,3 +1,6 @@
 .DS_Store
 dist/
 JZM5BatteryTray.app/
+.venv/
+__pycache__/
+*.pyc
